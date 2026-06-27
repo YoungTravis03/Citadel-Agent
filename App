@@ -1,0 +1,59 @@
+name: citadel threat intelligence agent
+
+# ---------------------------------------------------------------------------
+# STEP 1 SKELETON: capture -> ingest -> playback. No agent logic yet.
+# - pywb  : serves point-in-time playback, auto-indexing enabled
+# - runner: launches ephemeral browsertrix-crawler jobs and ingests the WACZ
+# Drive a capture by hand:  make capture URL=https://example.com
+# ---------------------------------------------------------------------------
+
+services:
+  pywb:
+    image: ${PYWB_IMAGE:-webrecorder/pywb}     # pin in .env before prod (A06)
+    container_name: citadel-pywb
+    command: ["wayback", "-a", "--auto-interval", "30"]   # -a = background auto-indexer
+    volumes:
+      - archive-data:/webarchive
+      - ./pywb/config.yaml:/webarchive/config.yaml:ro
+    ports:
+      - "127.0.0.1:8080:8080"   # localhost-only for step 1; put TLS+auth in front before exposing (A01/A02)
+    networks:
+      - internal_net
+    restart: unless-stopped
+
+  runner:
+    build: ./runner
+    image: citadel-runner:local
+    container_name: citadel-runner
+    entrypoint: [""]                 # override docker image's default entrypoint
+    command: ["sleep", "infinity"]   # idle; captures are triggered via `docker exec`
+    environment:
+      CRAWLER_IMAGE: ${CRAWLER_IMAGE:-webrecorder/browsertrix-crawler}
+      CRAWL_NETWORK: citadel_crawl_net   # <project>_<network> — isolated, see below
+      CRAWL_VOLUME: citadel_crawl-data   # <project>_<volume>
+      PYWB_CONTAINER: citadel-pywb
+      PYWB_COLLECTION: ${PYWB_COLLECTION:-citadel}
+    volumes:
+      # Root-equivalent on the host. This is the main hardening debt of step 1.
+      # See README "Hardening debt" before exposing anything publicly.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - crawl-data:/crawls
+      - archive-data:/webarchive
+    networks:
+      - internal_net
+    restart: unless-stopped
+
+volumes:
+  archive-data:   # pywb collections + ingested WACZ/WARC
+  crawl-data:     # raw crawler output
+
+networks:
+  # pywb <-> runner control plane. internal:true => NO internet egress on this net.
+  internal_net:
+    internal: true
+  # Ephemeral crawler containers attach here at launch. Bridge => has egress to
+  # crawl the public web, but is NOT joined to internal_net, so a hostile page
+  # cannot pivot to pywb or the runner (spec 3.3). Declared here so compose
+  # creates it even though no long-lived service joins it.
+  crawl_net:
+    driver: bridge
